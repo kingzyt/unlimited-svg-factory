@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Unlimited SVG · 本机图像矢量工作台</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">跳到工作区</a>
+  <header class="site-header">
+    <div>
+      <p class="eyebrow">LOCAL GENERATIVE WORKSTATION</p>
+      <h1 id="page-title" tabindex="-1">Unlimited SVG</h1>
+      <p class="subtitle">把图片转换为可编辑的矢量图形。全部计算均在本机完成。</p>
+    </div>
+    <div class="gpu-card">
+      <span class="gpu-dot" aria-hidden="true"></span>
+      <span id="gpu-status">正在检测 GPU…</span>
+    </div>
+  </header>
+
+  <main id="workspace" class="workspace">
+    <aside class="control-panel" aria-labelledby="controls-title">
+      <div class="section-heading">
+        <span class="step">01</span>
+        <h2 id="controls-title">图片与参数</h2>
+      </div>
+      <form id="generate-form" action="/api/jobs" method="post" enctype="multipart/form-data" aria-labelledby="controls-title">
+        <div class="upload-control">
+          <input class="visually-hidden" type="file" id="image" name="image" accept="image/png,image/jpeg,image/webp,image/gif" required>
+          <label class="drop-zone" id="drop-zone" for="image">
+            <span class="upload-mark" aria-hidden="true">+</span>
+            <strong>选择图片</strong>
+            <span>拖放到这里，或在页面中按 Ctrl+V 粘贴</span>
+            <small>PNG / JPEG / WebP，最大 20MB</small>
+          </label>
+        </div>
+        <figure id="source-preview" class="source-preview" hidden>
+          <img id="source-image" alt="待转换图片预览">
+          <figcaption id="source-name"></figcaption>
+        </figure>
+
+        <fieldset>
+          <legend>生成参数</legend>
+          <div class="field">
+            <label for="preset">配置预设</label>
+            <select id="preset" name="preset">
+              <option value="fast">快速 · 1024px / 4,000 tokens</option>
+              <option value="balanced">均衡 · 2048px / 12,000 tokens</option>
+              <option value="quality" selected>高质量 · 2048px / 30,000 tokens</option>
+              <option value="custom">自定义</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <span class="field-label">计算精度</span>
+            <div class="segmented">
+              <input type="radio" id="dtype-bf16" name="dtype" value="bf16" checked>
+              <label for="dtype-bf16">BF16 · 画质优先</label>
+              <input type="radio" id="dtype-int4" name="dtype" value="int4">
+              <label for="dtype-int4">INT4 · 低显存</label>
+            </div>
+            <p class="hint" id="dtype-hint">本机 16GB 显存推荐 BF16；切换精度会重新加载模型。</p>
+          </div>
+
+          <div class="field">
+            <span class="field-label">输入分辨率</span>
+            <div class="segmented">
+              <input type="radio" id="resolution-1024" name="resolution" value="1024">
+              <label for="resolution-1024">1024px</label>
+              <input type="radio" id="resolution-2048" name="resolution" value="2048" checked>
+              <label for="resolution-2048">2048px</label>
+            </div>
+            <p class="hint">2048px 保留更多细节，适合文字、图标和复杂画面。</p>
+          </div>
+
+          <div class="field">
+            <label for="max-new-tokens">最大输出 token 数</label>
+            <input type="number" id="max-new-tokens" name="max_new_tokens" min="100" max="30000" step="100" value="30000" inputmode="numeric" aria-describedby="tokens-hint" required>
+            <p class="hint" id="tokens-hint">简单图标通常少于 1,000；复杂场景建议 12,000–30,000。</p>
+          </div>
+
+          <div class="field">
+            <div class="label-row">
+              <label for="temperature">采样温度</label>
+              <output id="temperature-value" for="temperature">0.00</output>
+            </div>
+            <input type="range" id="temperature" name="temperature" min="0" max="1.5" step="0.05" value="0" aria-describedby="temperature-hint">
+            <p class="hint" id="temperature-hint">0 为确定性输出；自然图片可尝试 0.5–0.8。</p>
+          </div>
+        </fieldset>
+
+        <button class="primary-button" id="submit-button" type="submit">生成 SVG</button>
+        <div id="job-panel" class="job-panel" hidden>
+          <div class="job-copy">
+            <strong id="job-stage">准备任务</strong>
+            <span id="job-metrics">等待状态更新</span>
+          </div>
+          <progress id="job-progress" aria-label="SVG 生成进度"></progress>
+          <button id="cancel-active-job" class="cancel-active-button" type="button" hidden>取消当前任务</button>
+        </div>
+        <p id="status-message" class="status-message" role="status" aria-live="polite"></p>
+        <p id="form-error" class="form-error" role="alert" hidden></p>
+        <p class="queue-note">参数会自动保存并在刷新后恢复。可连续提交任务，GPU 按顺序执行，重复生成不会覆盖已有结果。</p>
+      </form>
+    </aside>
+
+    <section class="results-panel" aria-labelledby="results-title">
+      <div class="results-header">
+        <div class="section-heading">
+          <span class="step">02</span>
+          <h2 id="results-title">结果对比</h2>
+        </div>
+        <button id="clear-results" class="text-button" type="button">清空对比</button>
+      </div>
+      <div id="empty-results" class="empty-results">
+        <span class="empty-mark" aria-hidden="true">◇</span>
+        <h3>等待第一次生成</h3>
+        <p>调整参数并再次生成，即可在这里并排比较不同结果。</p>
+      </div>
+      <ol id="results" class="results-grid"></ol>
+    </section>
+
+    <section class="history-panel" aria-labelledby="history-title">
+      <div class="history-top">
+        <div class="section-heading">
+          <span class="step">03</span>
+          <h2 id="history-title">历史任务</h2>
+        </div>
+        <button id="refresh-history" class="text-button" type="button">刷新历史</button>
+      </div>
+      <p class="history-description">按提交时间从新到旧排列，最新任务在第一项。执行中的任务会自动更新。</p>
+      <dl class="history-summary">
+        <div><dt>全部任务</dt><dd data-summary="total">0</dd></div>
+        <div><dt>已完成</dt><dd data-summary="succeeded">0</dd></div>
+        <div><dt>执行中</dt><dd data-summary="active">0</dd></div>
+        <div><dt>失败</dt><dd data-summary="failed">0</dd></div>
+        <div><dt>已取消</dt><dd data-summary="cancelled">0</dd></div>
+        <div><dt>累计 tokens</dt><dd data-summary="tokens">0</dd></div>
+      </dl>
+      <div id="empty-history" class="empty-history">暂无历史任务，提交一次生成后会显示在这里。</div>
+      <ol id="history-list" class="history-list" role="list"></ol>
+    </section>
+  </main>
+
+  <footer>
+    <span>Unlimited-SVG · 本地推理</span>
+    <span>图片不上传到外部服务</span>
+  </footer>
+
+  <dialog id="cancel-dialog" class="cancel-dialog" aria-labelledby="cancel-dialog-title">
+    <h1 id="cancel-dialog-title">取消这个任务？</h1>
+    <p id="cancel-dialog-description"></p>
+    <form method="dialog" class="cancel-dialog-actions">
+      <button value="cancel" autofocus>继续等待</button>
+      <button value="confirm" class="dialog-confirm-cancel">确认取消</button>
+    </form>
+  </dialog>
+
+  <template id="result-template">
+    <li class="result-item">
+      <article class="result-card">
+        <div class="result-heading">
+          <div>
+            <p class="result-kicker">GENERATED SVG</p>
+            <h3 data-field="title"></h3>
+          </div>
+          <span class="result-id" data-field="id"></span>
+        </div>
+        <div class="output-preview">
+          <img data-field="svg" alt="" loading="lazy">
+        </div>
+        <p class="result-params" data-field="params"></p>
+        <dl class="result-stats">
+          <div><dt>输出</dt><dd data-field="tokens"></dd></div>
+          <div><dt>生成耗时</dt><dd data-field="seconds"></dd></div>
+          <div><dt>速度</dt><dd data-field="speed"></dd></div>
+          <div><dt>峰值显存</dt><dd data-field="memory"></dd></div>
+        </dl>
+        <div class="result-actions">
+          <a class="download-button" data-field="download" href="#">下载 SVG</a>
+          <a class="result-view-svg" data-field="view-svg" href="#" target="_blank" rel="noopener">单独查看 SVG</a>
+          <button class="result-retry" data-field="retry" type="button">重试</button>
+          <a class="source-link" data-field="source" href="#" target="_blank" rel="noopener">查看原图</a>
+          <button class="remove-result" data-field="remove" type="button">移出对比</button>
+        </div>
+      </article>
+    </li>
+  </template>
+
+  <template id="history-template">
+    <li class="history-item">
+      <article class="history-card">
+        <header class="history-header">
+          <div class="history-title">
+            <p class="history-job-id" data-field="id"></p>
+            <h3 data-field="filename"></h3>
+          </div>
+          <span class="history-compact-duration" data-field="compact-duration"></span>
+          <div class="history-header-actions">
+            <span class="history-status" data-field="status"></span>
+            <button class="history-expand" data-field="toggle" type="button" aria-expanded="false" hidden>展开</button>
+          </div>
+        </header>
+        <div class="history-extra">
+        <div class="history-media-pair media">
+          <figure>
+            <div class="history-image-frame">
+              <img data-field="input" alt="" loading="lazy" decoding="async">
+            </div>
+            <figcaption>输入图片</figcaption>
+          </figure>
+          <figure>
+            <div class="history-image-frame history-output-frame">
+              <img data-field="output" alt="" loading="lazy" decoding="async" hidden>
+              <span data-field="output-placeholder">尚未生成</span>
+            </div>
+            <figcaption>输出 SVG</figcaption>
+          </figure>
+        </div>
+        <div class="history-details">
+          <div class="history-execution">
+            <span>执行时间</span>
+            <time data-field="executed-at"></time>
+          </div>
+          <p class="history-stage" data-field="stage"></p>
+          <dl class="history-stats">
+            <div><dt>任务时长</dt><dd data-field="duration"></dd></div>
+            <div><dt>参数</dt><dd data-field="params"></dd></div>
+            <div><dt>输出 tokens</dt><dd data-field="tokens"></dd></div>
+            <div><dt>速度</dt><dd data-field="speed"></dd></div>
+            <div><dt>峰值显存</dt><dd data-field="memory"></dd></div>
+          </dl>
+          <p class="history-error" data-field="error" hidden></p>
+        </div>
+        <footer class="history-actions">
+          <button class="history-retry" data-field="retry" type="button" hidden>重试</button>
+          <a class="history-download" data-field="input-download" href="#" download>下载图片</a>
+          <a class="history-download" data-field="svg-download" href="#" download hidden>下载 SVG</a>
+          <a class="history-view" data-field="svg-view" href="#" target="_blank" rel="noopener" hidden>单独查看 SVG</a>
+          <button class="history-cancel" data-field="cancel" type="button" hidden>取消任务</button>
+        </footer>
+        </div>
+      </article>
+    </li>
+  </template>
+</body>
+</html>
