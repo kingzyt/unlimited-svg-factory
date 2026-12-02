@@ -2,6 +2,7 @@ import io
 import json
 import logging
 import queue
+import re
 import shutil
 import threading
 import time
@@ -44,14 +45,34 @@ class WebSettings(BaseModel):
     temperature: float = Field(default=0.0, ge=0.0, le=1.5)
 
 
+def default_web_settings():
+    """Pick a sane dtype for the machine we happen to run on.
+
+    < 12 GiB of VRAM: 4-bit (an 8 GB card cannot hold bf16 + the vision tower
+    without paging); otherwise bf16, which is what the official recipe uses.
+    The value is only a default -- the UI can override it and the choice is
+    persisted to config/web-settings.json.
+    """
+    try:
+        if torch.cuda.is_available():
+            total_gib = torch.cuda.get_device_properties(0).total_memory / 1024**3
+            return WebSettings(dtype="int4" if total_gib < 12 else "bf16")
+    except Exception:  # noqa: BLE001 - never block start-up on a probe
+        logging.exception("Could not probe the GPU for default settings")
+    return WebSettings()
+
+
 def load_web_settings():
     if not SETTINGS_PATH.is_file():
-        return WebSettings()
+        return default_web_settings()
     try:
-        return WebSettings.model_validate(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
+        # utf-8-sig tolerates the BOM that Windows editors / PowerShell add.
+        return WebSettings.model_validate(
+            json.loads(SETTINGS_PATH.read_text(encoding="utf-8-sig"))
+        )
     except (OSError, json.JSONDecodeError, ValueError):
         logging.warning("Ignoring invalid web settings: %s", SETTINGS_PATH)
-        return WebSettings()
+        return default_web_settings()
 
 
 def save_web_settings(settings):
@@ -250,14 +271,19 @@ async def lifespan(_):
 app = FastAPI(title="Unlimited SVG Local", lifespan=lifespan)
 
 
+LOCAL_HOST_RE = re.compile(r"^(127\.0\.0\.1|localhost)(:\d{1,5})?$", re.IGNORECASE)
+LOCAL_ORIGIN_RE = re.compile(r"^http://(127\.0\.0\.1|localhost)(:\d{1,5})?$", re.IGNORECASE)
+
+
 @app.middleware("http")
 async def local_security(request: Request, call_next):
-    allowed_hosts = {"127.0.0.1:8000", "localhost:8000"}
-    allowed_origins = {"http://127.0.0.1:8000", "http://localhost:8000"}
-    if request.headers.get("host") not in allowed_hosts:
+    # Any loopback port is fine: the app is often started on a spare port when
+    # 8000 is taken, and the same code has to run on every machine.
+    if not LOCAL_HOST_RE.match(request.headers.get("host") or ""):
         return PlainTextResponse("Forbidden host", status_code=403)
     origin = request.headers.get("origin")
-    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin not in allowed_origins:
+    if (request.method in {"POST", "PUT", "PATCH", "DELETE"}
+            and origin is not None and not LOCAL_ORIGIN_RE.match(origin)):
         return PlainTextResponse("Forbidden origin", status_code=403)
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")

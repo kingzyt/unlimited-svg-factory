@@ -1,0 +1,6 @@
+{
+  "dtype": "int4",
+  "resolution": 2048,
+  "max_new_tokens": 16000,
+  "temperature": 0.0
+}

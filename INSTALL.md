@@ -5,6 +5,9 @@
 > 本文是 **2026-12-01 在 `G:\unlimited-svg` 这台机器上的一次真实安装记录**，不是通用安装手册。
 >
 > - 里面的**版本号、镜像地址、显存数字、耗时**都只对这台机器成立；
+> - **最重要的一条：所有参数（4bit / 2048 / 16000 token …）都必须按你自己显卡的
+>   显存和速度重新定，不能照搬本文。** 本文的配置只是「8GB 卡怎么活下来」的一个解，
+>   不是推荐值，更不是上限。详见第 9 节；
 > - 换一台机器（甚至换个网络、换个驱动版本）都要**重新确认**，不能照抄；
 > - 上游代码随时会改，**动手前先按第 1 节复查官方信息**，以官方 README 为准；
 > - 本文把「官方说什么」和「我们怎么取舍」分开写，便于判断哪些结论会过期。
@@ -14,10 +17,13 @@
 ## 0. 本文能帮你什么
 
 - 复现同款环境（Windows 10 + 单卡 8GB + Python 3.12）时少走弯路；
-- 换新机器时知道**该先查什么、该验证什么**（见第 9 节清单）；
+- 换新机器时知道**该先查什么、该验证什么**（见第 10 节清单）；
 - 出问题时按「症状 → 原因 → 处理」定位（见第 6 节）。
 
 本文**不**保证：你的显卡能跑、你的网络能下、上游版本没变。
+
+尤其注意：**本文出现的每一个参数都是本机约束下的产物**。显存更大、带宽更好、或换了上游版本，
+合理的配置就会完全不同——请按第 9 节的方法为你的卡重新定参数，而不是复制粘贴。
 
 ---
 
@@ -126,7 +132,8 @@ uv pip install --python .venv-svg-hf/bin/python \
    官方源被限速后改用阿里云 / 南大镜像的同一文件。
 
 5. **显存够不够？**
-   8GB 卡、桌面已占 5.5GB。bf16 权重 6.2GB 必爆；4bit 只要 1.9GB。
+   8GB 卡、桌面已占 5.5GB。bf16 权重 6.2GB（2048 下峰值实测 8.2GB，会打满并分页变慢）；
+   4bit 只要 1.9GB。
    → 主用 **int4**；bf16 只用于确认画质上限。
 
 6. **2048 输入能不能跑？**
@@ -289,17 +296,17 @@ params: 3.336 B
 ## 5. 跑通第一张图
 
 ```powershell
-# 先用 CPU 冒烟测试（不依赖 CUDA，验证代码链路）
-& "$root\.venv\Scripts\python.exe" "$root\scripts\smoke_cpu.py" `
-  "$root\samples\test_sword.png" 1024 3000
-
-# 再用 GPU 正式跑
+# 命令行：显式用 4bit（8GB 卡日常配置）
 & "$root\.venv\Scripts\python.exe" "$root\infer_svg.py" `
-  "$root\samples\test_sword.png" --preset balanced --overwrite
+  "$root\samples\test_sword.png" --dtype int4 --preset balanced --overwrite
+
+# 或者直接用网页：双击 start_web.bat，打开 http://127.0.0.1:8000
 ```
 
 > 本机第一次跑 512 分辨率时，模型只画了白色剪影——**低于训练分辨率会明显退化**，
 > 不要用 512 判断模型好坏，直接用 1024/2048。
+>
+> 网页第一次生成会先加载模型（约 20–40 秒），之后常驻复用。
 
 ---
 
@@ -317,7 +324,7 @@ params: 3.336 B
 | 8 | 2048 直接 OOM | SAM rel-pos 偏置 6.4GB | 逐头计算补丁（第 7 节） |
 | 9 | bf16 只有 7.6 tok/s，GPU 利用率 90% 但功耗仅 63W | 显存打满触发 WDDM 分页 + 64 专家小算子调度开销 | 用 4bit（36 tok/s） |
 | 10 | PowerShell 脚本一跑就停，只留一行 transformers 警告 | `$ErrorActionPreference='Stop'` 把 Python 的 stderr 当成终止错误 | 启动脚本改成 `'Continue'` |
-| 11 | `pwsh` 命令不存在 | 本机只有 PowerShell 5.1 | 用 `.\start_web.ps1` 或 `.bat`；必要时 `powershell -ExecutionPolicy Bypass -File` |
+| 11 | `pwsh` 命令不存在 | 本机只有 PowerShell 5.1 | 用 `start_web.bat`；必要时 `powershell -ExecutionPolicy Bypass -File` |
 | 12 | `.bat` 里中文乱码 | 文件是 UTF-8、控制台是 GBK(936) | bat 存成 **GBK** 并加 `chcp 936` |
 | 13 | `Invoke-RestMethod -Form` 报参数不存在 | PowerShell 5.1 没有 `-Form` | 测试上传改用 `curl.exe -F` |
 | 14 | 临时文件写满 C 盘 | `tempfile` 默认用系统 TEMP | `UNLIMITED_SVG_TMP` / `TMP` 指到 G 盘 `.tmp` |
@@ -362,15 +369,94 @@ inputs_embeds[idx].masked_scatter_(images_seq_mask[idx].unsqueeze(-1).cuda(),
 | 2048 + bf16 + GPU | 剑 | 601 | 27 s | 8.2 GB（分页） |
 | 1024 + bf16 + CPU | 剑 | 663 | 79 s | – |
 
-完整数据见 [BENCHMARKS.md](BENCHMARKS.md)。
+（这些是本机实测，换卡后请重测。）
 
 ---
 
-## 9. 换一台新机器：检查清单
+## 9. 参数必须按你的显卡来定（不要照搬本文）
+
+> **这一节是本文最重要的部分。**
+> 第 8 节的每个数字都是「RTX 3060 Ti 8GB + 桌面已占 5.5GB」的解，不是通用推荐值。
+> 你的卡显存更大、带宽更高、或者上游改了实现，合理配置就会完全不同。
+> **不要因为本文写 int4 就以为 int4 永远最优，也不要因为本文写 2048/16000 就照抄。**
+
+### 9.1 先搞清楚每个参数在为什么买单
+
+本仓库把「机器参数」和「工作量」分开：`dtype` 属于机器，`resolution` / `max_new_tokens`
+属于每张图的工作量。
+
+| 参数 | 主要影响 | 调大的代价 | 调小的代价 |
+| --- | --- | --- | --- |
+| `dtype`（bf16/int4） | 权重显存与吞吐：bf16 6.2GB / int4 1.9GB | bf16 占 3 倍显存，且在本模型上**反而更慢**（见 9.4） | int4 有量化误差（本机样本肉眼难辨，但不等于没有） |
+| `resolution`（1024/2048） | vision token 数：1024→约 256 个，2048→约 1024 个 | 视觉算力与显存上升（未打逐头补丁时 2048 需要 6.4GB 偏置） | 低于训练分辨率会明显退化（本机 512 只剩白色剪影） |
+| `max_new_tokens` | KV cache 上限，约 **60KB/token**（12 层×10 头×128 维×K/V×bf16），16k ≈ 1GB | 显存线性涨；跑不完时整段时间白费 | 复杂图会被截断（本机城市照片要 15000+） |
+| `temperature` | 输出随机性 | 高温可能产生乱笔画 | 0 对图标/UI/CAD 最稳 |
+
+**先算账再选配置**：把「权重 + KV + 视觉峰值 + 桌面占用」加起来，别超过可用显存，
+否则 Windows 通常不报错，而是**分页变慢**（本机 bf16 在 2048 下峰值 8.2GB 就吃过这个亏）。
+注意区分两件事：本机 bf16 只有 7.6 tok/s 而 int4 有 36 tok/s，**主因是 MoE 小算子的调度开销，
+不完全是分页**——所以「显存够大」也不必然意味着该用 bf16，仍要实测。
+
+### 9.2 按显存档位的「起点」建议（不是结论）
+
+下表是按显存账推出来的**起点**，没有在其它卡上验证过，请当作第一次尝试的方向。
+本仓库启动时会**自动**按显存选默认值（< 12GiB → int4，否则 bf16），下表是手工覆盖时的建议：
+
+| 可用显存（扣掉桌面占用后） | 起步配置 | 说明 |
+| --- | --- | --- |
+| 4–8GB | `int4` + 2048 + 已打逐头补丁 | 本机场景，峰值约 3.8GB |
+| 10–16GB | 可试 `bf16` + 2048（先测速度） | 原始视觉峰值约 6.4GB + 权重 6.2GB，需留意 |
+| 20–24GB | `bf16` + 2048，官方原版代码 | 不需要补丁；但仍建议对比一次 int4 的速度 |
+| ≥ 40GB | `bf16` + 2048，可加大 `max_new_tokens` | 官方目标环境 |
+
+### 9.3 用 4 步测出你这张卡的真实参数
+
+```powershell
+# 1) 先看真实可用显存（总显存 ≠ 可用显存）
+nvidia-smi --query-gpu=memory.total,memory.used --format=csv
+& .\.venv\Scripts\python.exe -c "import torch; print('free GiB', round(torch.cuda.mem_get_info()[0]/1024**3,2))"
+
+# 2) 用最小配置跑通一张，记录 tokens / 秒 / 峰值显存（CLI 会直接打印）
+& .\.venv\Scripts\python.exe .\infer_svg.py samples\test_sword.png `
+    --dtype int4 --resolution 1024 --max-new-tokens 4000 --overwrite
+
+# 3) 单变量往上加：先加分辨率，再加输出长度
+& .\.venv\Scripts\python.exe .\infer_svg.py samples\test_sword.png `
+    --dtype int4 --resolution 2048 --max-new-tokens 8000 --overwrite
+
+# 4) 把测出来的值写回机器配置与预设（见 9.5）
+```
+
+**判断「参数是否合理」的标准不是显存剩多少，而是**：跑得完 + 峰值显存留 15% 余量 +
+速度你能接受。留余量是因为 Windows 桌面随时会多占一点显存。
+
+### 9.4 四个反直觉的实测结论（别凭直觉选参数）
+
+1. **显存大 ≠ 该用 bf16**。本机 bf16 只有 7.6 tok/s，int4 是 36 tok/s。瓶颈是 64 个专家的
+   逐专家小 GEMM 调度开销（GPU 利用率 90%、功耗仅 63W），不是显存。**大卡也先测 int4 再决定。**
+2. **2048 不一定比 1024 慢**。本机 2048 是 21 秒、1024 是 20 秒——解码占大头，视觉 token
+   从 256 涨到 1024 几乎不额外花钱，但细节明显更好。
+3. **`max_new_tokens` 不是保险越大越好**。KV 线性增长，而且一旦 OOM，前面跑的时间全白费；
+   按图片类型分档（图标 1000–2000、复杂场景 12000–20000）比统一设 30000 更实用。
+4. **量化不是越狠越好**。本模型 int8 直接不可用（MoE 张量维数限制），int4 是「能用」的下限，
+   不是「最优」。上游若支持了新的量化方案，应当重新评估。
+
+### 9.5 改参数要改哪些地方
+
+| 文件 | 位置 | 说明 |
+| --- | --- | --- |
+| `config/web-settings.json` | 整份 | **每台机器一份**，已被 gitignore；网页里改设置会写回这里 |
+| `infer_svg.py` | `PRESETS` 字典 | CLI 的 `--preset`（只含 resolution / max_new_tokens） |
+| `app/main.py` | `default_web_settings()` | 没有配置文件时的默认值（按显存自动选 dtype） |
+
+> 两台机器共用同一份代码：**只改各自机器的 `config/web-settings.json`，不要改代码。**
+
+---
+## 10. 换一台新机器：检查清单
 
 > 下面每一条都是「本机结论可能不成立」的地方，**逐条确认后再动手**。
 
-### 9.1 先查官方有没有变（最重要）
+### 10.1 先查官方有没有变（最重要）
 
 - [ ] 打开 <https://huggingface.co/baidu/Unlimited-SVG>，看 README 的 **Inference** 小节：
       torch / transformers / tokenizers 版本是否还是这一组？
@@ -379,7 +465,7 @@ inputs_embeds[idx].masked_scatter_(images_seq_mask[idx].unsqueeze(-1).cuda(),
 - [ ] 是否新增了官方量化、vLLM、GGUF 方案？有的话优先用官方方案，不要用本文的补丁。
 - [ ] GitHub 仓库有没有新 issue 提到同样的坑（metadata、量化、2048 OOM）。
 
-### 9.2 再查硬件与环境
+### 10.2 再查硬件与环境
 
 - [ ] `nvidia-smi`：显存多少？桌面已占多少？（**可用显存 ≠ 总显存**）
 - [ ] 驱动版本是否支持所选 CUDA（本机 cu124 + 驱动 596 可用，但不保证所有组合）
@@ -388,42 +474,43 @@ inputs_embeds[idx].masked_scatter_(images_seq_mask[idx].unsqueeze(-1).cuda(),
 - [ ] 是否有 `pwsh`？没有就用 `powershell.exe` 或 `.bat`
 - [ ] 是否需要 WSL/vLLM 路线（Linux 原生支持，吞吐更高）
 
-### 9.3 再测网络
+### 10.3 再测网络
 
 - [ ] 分别测 HF、ModelScope、pytorch 官方源、你打算用的镜像的**实际速度**
 - [ ] 是否需要代理？代理是否反而更慢？
 - [ ] 大文件下载是否会被限速（本机就很明显）
 
-### 9.4 再定参数
+### 10.4 再定参数（这一步不能省）
 
-- [ ] 显存 8GB：用 4bit + 逐头补丁（本文路线）
-- [ ] 显存 12–16GB：可试 4bit + 官方原始 2048 实现
-- [ ] 显存 ≥24GB：直接用官方 bf16 + 原始代码，不打补丁
-- [ ] 只有 CPU：可用但慢（本机约 13 tok/s），复杂图要几十分钟
-- [ ] `max_new_tokens`：图标 1000 够；复杂场景 12000–20000，否则 SVG 截断
+- [ ] 按 **第 9 节** 的方法重新测，**不要沿用本文的 4bit / 2048 / 16000**
+- [ ] 记录新机器的峰值显存与 tok/s（写进本机笔记，或用 `config/web-settings.json` 锚定）
+- [ ] 把测出来的值写回 `infer_svg.py::PRESETS` 与 `app\server.py::presets`
+- [ ] 确认峰值显存留了 ≥15% 余量（Windows 桌面占用会波动）
 
-### 9.5 装完必做的验证
+> 第 9.2 节的「按显存档位起步」只是方向，第 8 节的数字是 8GB 卡的结果，不是目标值。
+
+### 10.5 装完必做的验证
 
 ```powershell
 # 1) CUDA 可用
 & .\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available())"
-# 2) 权重完整（字节数 + sha256 / metadata 标记）
+# 2) 权重完整（字节数 / metadata 标记）
 & .\.venv\Scripts\python.exe .\scripts\prepare_model.py --sha256
 # 3) 架构匹配（missing / unexpected / 参数量）
 & .\.venv\Scripts\python.exe .\scripts\check_weights.py
-# 4) 一张图跑通 + 渲染检查
-& .\.venv\Scripts\python.exe .\infer_svg.py samples\test_sword.png --preset balanced --overwrite
-& .\.venv\Scripts\python.exe .\scripts\render_svg.py outputs\test_sword.svg --compare samples --size 512
-# 5) 重新跑基准，更新 presets 里的默认值
-& .\.venv\Scripts\python.exe .\scripts\bench.py --configs fast,balanced,quality
+# 4) 一张图跑通，CLI 会打印 tokens / 秒 / 峰值显存
+& .\.venv\Scripts\python.exe .\infer_svg.py samples\test_sword.png --dtype int4 --preset balanced --overwrite
+# 5) 起网页，确认 /api/health 与一次真实任务
+.\start_web.bat
+#    浏览器打开 http://127.0.0.1:8000 → 拖一张图 → 看是否出 SVG
 ```
 
-**最后一条尤其重要**：`infer_svg.py` 里的 `PRESETS` 是按本机 8GB 调出来的，
-换机器后应当用 `bench.py` 重新测，再改预设，不要直接沿用 3.8GB / 36 tok/s 这些数字。
+**最关键的是第 4、5 步**：本机的 3.8GB / 36 tok/s 只是参考，
+换机器后请用同一张图重新记录「tokens / 秒 / 峰值显存」，再决定 `config/web-settings.json` 里的值。
 
 ---
 
-## 10. 版本与文件核对
+## 11. 版本与文件核对
 
 | 组件 | 本机版本 | 来源 |
 | --- | --- | --- |
@@ -437,7 +524,7 @@ inputs_embeds[idx].masked_scatter_(images_seq_mask[idx].unsqueeze(-1).cuda(),
 
 ---
 
-## 11. 参考链接汇总
+## 12. 参考链接汇总
 
 - 模型卡 <https://huggingface.co/baidu/Unlimited-SVG>
 - 模型 README 原文 <https://huggingface.co/baidu/Unlimited-SVG/raw/main/README.md>
@@ -454,4 +541,4 @@ inputs_embeds[idx].masked_scatter_(images_seq_mask[idx].unsqueeze(-1).cuda(),
 ---
 
 *本文记录于 2026-12-01/02，机器：Windows 10 · i7-12700F · 64GB · RTX 3060 Ti 8GB · `G:\unlimited-svg`。
-再强调一次：这是**本机快照**，新机器请按第 9 节重新确认。*
+再强调一次：这是**本机快照**，新机器请按第 10 节重新确认。*
