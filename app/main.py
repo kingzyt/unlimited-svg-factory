@@ -450,8 +450,8 @@ def cancel_job(job_id):
 @app.post("/api/jobs/{job_id}/retry")
 def retry_job(job_id):
     original = get_job(job_id)
-    if original["status"] != "succeeded":
-        raise HTTPException(status_code=409, detail="只有已完成任务可以重试")
+    if original["status"] not in ("succeeded", "failed", "cancelled"):
+        raise HTTPException(status_code=409, detail="排队或运行中的任务无法重试")
     return enqueue_job(
         original["filename"],
         original["params"],

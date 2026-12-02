@@ -449,7 +449,7 @@ function updateHistoryCard(item, job) {
   }
   field("svg-download").hidden = !ready;
   field("svg-view").hidden = !ready;
-  field("retry").hidden = job.status !== "succeeded";
+  field("retry").hidden = !["succeeded", "failed", "cancelled"].includes(job.status);
   field("retry").setAttribute("aria-label", `重试任务：${filename}，任务 ${shortId}`);
   const cancel = field("cancel");
   const active = job.status === "queued" || job.status === "running";
